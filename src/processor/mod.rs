@@ -84,7 +84,20 @@ impl ImageProcessor {
                     ..Default::default()
                 })?
             },
-            _ => img 
+            Size::WidthHeightMin(w, h) => {
+                let h_scale = h as f64 / img.get_height() as f64;
+                let w_scale = w as f64 / img.get_width() as f64;
+                let scale = w_scale.min(h_scale);
+                ops::resize(&img, scale)?
+            },
+            Size::Percentage(p) => {
+                let scale = p / 100.0;
+                ops::resize(&img, scale)?
+            },
+            Size::ScaleAsFull => {
+                // For now, ScaleAsFull is same as Max since we don't have constraints
+                img
+            }
         };
 
         // 3. Rotation

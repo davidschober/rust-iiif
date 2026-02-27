@@ -1,0 +1,13 @@
+target/
+cache/
+remote_proxy/
+.git/
+.gsd/
+.agent/
+.gemini/
+Dockerfile
+.dockerignore
+Cargo.lock
+*.v
+*.pdf
+*.jpg

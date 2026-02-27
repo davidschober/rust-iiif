@@ -31,6 +31,15 @@ pub fn parse_region(s: &str) -> Option<Region> {
 }
 
 pub fn parse_size(s: &str) -> Option<Size> {
+    if let Some(rest) = s.strip_prefix('!') {
+        let parts: Vec<&str> = rest.split(',').collect();
+        if parts.len() == 2 {
+            let w = parts[0].parse().ok()?;
+            let h = parts[1].parse().ok()?;
+            return Some(Size::WidthHeightMin(w, h));
+        }
+        return None;
+    }
     if s == "max" {
         return Some(Size::Max);
     }
@@ -55,7 +64,6 @@ pub fn parse_size(s: &str) -> Option<Size> {
             }
         }
     }
-    // TODO: Handle !w,h
     None
 }
 
@@ -87,5 +95,21 @@ pub fn parse_format(s: &str) -> Option<Format> {
         "gif" => Some(Format::Gif),
         "pdf" => Some(Format::Pdf),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_size() {
+        assert_eq!(parse_size("max"), Some(Size::Max));
+        assert_eq!(parse_size("^max"), Some(Size::ScaleAsFull));
+        assert_eq!(parse_size("pct:50"), Some(Size::Percentage(50.0)));
+        assert_eq!(parse_size("100,"), Some(Size::Width(100)));
+        assert_eq!(parse_size(",100"), Some(Size::Height(100)));
+        assert_eq!(parse_size("100,200"), Some(Size::WidthHeight(100, 200)));
+        assert_eq!(parse_size("!100,200"), Some(Size::WidthHeightMin(100, 200)));
     }
 }

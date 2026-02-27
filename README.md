@@ -75,6 +75,47 @@ Access specific pages of a PDF by appending `:page:N` to the identifier.
 **Example**:
 `http://localhost:8080/iiif/3/document.pdf:page:0/full/512,/0/default.jpg`
 
+## Running with Docker
+
+You can run the Rust IIIF Server using Docker. This provides a consistent environment and avoids the need to install `libvips` directly on your host.
+
+### 1. Build the Image
+From the project root:
+```bash
+docker build -t rust-iiif .
+```
+
+### 2. Run the Container
+You should mount your `config.toml`, image directory, and cache directory as volumes.
+
+```bash
+docker run -p 8080:8080 \
+  -v $(pwd)/config.toml:/app/config.toml:ro \
+  -v $(pwd)/images:/app/images \
+  -v $(pwd)/cache:/app/cache \
+  -v $(pwd)/remote_proxy:/app/remote_proxy \
+  rust-iiif
+```
+
+### 3. Using Docker Compose
+The easiest way to manage your setup is with Docker Compose. This handles all volumes and ports automatically.
+
+```bash
+docker compose up -d
+```
+
+**Persistence & Data Layout:**
+
+| Host Path | Container Path | Purpose |
+| :--- | :--- | :--- |
+| `./config.toml` | `/app/config.toml` | Your server configuration (mounted as Read-Only). |
+| `./images` | `/app/images` | Source images for local serving. |
+| `./cache` | `/app/cache` | Persistent tile cache (survives restarts). |
+| `./remote_proxy`| `/app/remote_proxy`| Cached local copies of remote (S3/HTTP) files. |
+
+**Notes:**
+- Ensure the paths in `config.toml` are relative to the container’s `/app` folder (the defaults in the sample config already work).
+
 ## Architecture
 
 - **Web Server**: [Axum](https://github.com/tokio-rs/axum)
