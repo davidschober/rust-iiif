@@ -1,10 +1,28 @@
 pub mod pdf;
 
-use libvips_rs::{ops, VipsImage, VipsApp};
-use crate::iiif::types::*;
-use std::sync::Once;
+use iiif_core::{Format, ImageRequest, Limits, Plan, PlanError, Quality, plan};
+use libvips_rs::{VipsApp, VipsImage, ops};
 
-static START: Once = Once::new();
+#[derive(Debug)]
+pub enum ProcessError {
+    /// Invalid request for this image (HTTP 400).
+    BadRequest(String),
+    /// Output format the server can't produce.
+    UnsupportedFormat(Format),
+    Vips(libvips_rs::error::Error),
+}
+
+impl From<libvips_rs::error::Error> for ProcessError {
+    fn from(e: libvips_rs::error::Error) -> Self {
+        ProcessError::Vips(e)
+    }
+}
+
+impl From<PlanError> for ProcessError {
+    fn from(e: PlanError) -> Self {
+        ProcessError::BadRequest(e.to_string())
+    }
+}
 
 pub struct ImageProcessor {
     _app: VipsApp,
@@ -12,108 +30,67 @@ pub struct ImageProcessor {
 
 impl ImageProcessor {
     pub fn new() -> Self {
-        START.call_once(|| {
-            // Initialization
-        });
         Self {
             _app: VipsApp::new("iiif-processor", false).expect("Failed to init libvips"),
         }
     }
 
-    pub fn get_image_size(&self, path: &str, identifier: &str) -> Result<(i32, i32), libvips_rs::error::Error> {
-        let img = if path.to_lowercase().ends_with(".pdf") {
-            if let Some((_, page_str)) = identifier.split_once(":page:") {
-                let page: i32 = page_str.parse().unwrap_or(0);
-                pdf::load_pdf_page(path, page)?
-            } else {
-                pdf::load_pdf_page(path, 0)?
-            }
+    fn load(path: &str, identifier: &str) -> Result<VipsImage, libvips_rs::error::Error> {
+        if path.to_lowercase().ends_with(".pdf") {
+            let page = identifier
+                .split_once(":page:")
+                .and_then(|(_, p)| p.parse().ok())
+                .unwrap_or(0);
+            pdf::load_pdf_page(path, page)
         } else {
-            VipsImage::new_from_file(path)?
-        };
+            VipsImage::new_from_file(path)
+        }
+    }
+
+    pub fn get_image_size(&self, path: &str, identifier: &str) -> Result<(i32, i32), libvips_rs::error::Error> {
+        let img = Self::load(path, identifier)?;
         Ok((img.get_width(), img.get_height()))
     }
 
-    pub fn process_image(&self, path: &str, req: &ImageRequest) -> Result<Vec<u8>, libvips_rs::error::Error> {
-        let img = if path.to_lowercase().ends_with(".pdf") {
-            if let Some((_, page_str)) = req.identifier.split_once(":page:") {
-                let page: i32 = page_str.parse().unwrap_or(0);
-                pdf::load_pdf_page(path, page)?
-            } else {
-                pdf::load_pdf_page(path, 0)?
-            }
-        } else {
-            VipsImage::new_from_file(path)?
-        };
-        
+    pub fn process_image(&self, path: &str, req: &ImageRequest) -> Result<Vec<u8>, ProcessError> {
+        let img = Self::load(path, &req.identifier)?;
+        // The same plan the WASM client uses, so both produce identical geometry.
+        let p: Plan = plan(req, img.get_width() as u32, img.get_height() as u32, Limits::default())?;
+
         // 1. Region
-        let img = match req.region {
-            Region::Full => img,
-            Region::Square => {
-                let size = img.get_width().min(img.get_height());
-                let x = (img.get_width() - size) / 2;
-                let y = (img.get_height() - size) / 2;
-                ops::extract_area(&img, x, y, size, size)?
-            },
-            Region::Absolute(x, y, w, h) => ops::extract_area(&img, x as i32, y as i32, w as i32, h as i32)?,
-            Region::Percentage(px, py, pw, ph) => {
-                let x = (img.get_width() as f64 * px / 100.0) as i32;
-                let y = (img.get_height() as f64 * py / 100.0) as i32;
-                let w = (img.get_width() as f64 * pw / 100.0) as i32;
-                let h = (img.get_height() as f64 * ph / 100.0) as i32;
-                ops::extract_area(&img, x, y, w, h)?
-            }
+        let r = p.region;
+        let img = if (r.x, r.y, r.w as i32, r.h as i32) == (0, 0, img.get_width(), img.get_height()) {
+            img
+        } else {
+            ops::extract_area(&img, r.x as i32, r.y as i32, r.w as i32, r.h as i32)?
         };
 
         // 2. Size
-        let img = match req.size {
-            Size::Max => img,
-            Size::Width(w) => {
-                let scale = w as f64 / img.get_width() as f64;
-                ops::resize(&img, scale)?
-            },
-            Size::Height(h) => {
-                let scale = h as f64 / img.get_height() as f64;
-                ops::resize(&img, scale)?
-            },
-            Size::WidthHeight(w, h) => {
-                let h_scale = h as f64 / img.get_height() as f64;
-                let w_scale = w as f64 / img.get_width() as f64;
-                ops::resize_with_opts(&img, w_scale, &ops::ResizeOptions {
-                    vscale: h_scale,
-                    ..Default::default()
-                })?
-            },
-            Size::WidthHeightMin(w, h) => {
-                let h_scale = h as f64 / img.get_height() as f64;
-                let w_scale = w as f64 / img.get_width() as f64;
-                let scale = w_scale.min(h_scale);
-                ops::resize(&img, scale)?
-            },
-            Size::Percentage(p) => {
-                let scale = p / 100.0;
-                ops::resize(&img, scale)?
-            },
-            Size::ScaleAsFull => {
-                // For now, ScaleAsFull is same as Max since we don't have constraints
-                img
-            }
+        let img = if (p.width, p.height) == (r.w, r.h) {
+            img
+        } else {
+            let hscale = p.width as f64 / r.w as f64;
+            let vscale = p.height as f64 / r.h as f64;
+            ops::resize_with_opts(&img, hscale, &ops::ResizeOptions { vscale, ..Default::default() })?
         };
 
-        // 3. Rotation
-        let img = if req.rotation.mirror {
-            ops::flip(&img, ops::Direction::Horizontal)?
-        } else {
+        // 3. Rotation (mirror first, per spec)
+        let img = if p.mirror { ops::flip(&img, ops::Direction::Horizontal)? } else { img };
+        let img = if p.rotation == 0.0 {
             img
-        };
-        let img = if req.rotation.degrees != 0.0 {
-            ops::rotate(&img, req.rotation.degrees)?
+        } else if p.is_orthogonal_rotation() {
+            let angle = match p.rotation as u32 {
+                90 => ops::Angle::D90,
+                180 => ops::Angle::D180,
+                _ => ops::Angle::D270,
+            };
+            ops::rot(&img, angle)?
         } else {
-            img
+            ops::rotate(&img, p.rotation)?
         };
 
         // 4. Quality
-        let img = match req.quality {
+        let img = match p.quality {
             Quality::Default | Quality::Color => img,
             Quality::Gray => ops::colourspace(&img, ops::Interpretation::BW)?,
             Quality::Bitonal => {
@@ -123,12 +100,18 @@ impl ImageProcessor {
             }
         };
 
-        // 5. Format and Output
-        match req.format {
-            Format::Jpg => ops::jpegsave_buffer(&img),
-            Format::Png => ops::pngsave_buffer(&img),
-            Format::Webp => ops::webpsave_buffer(&img),
-            _ => ops::jpegsave_buffer(&img)
-        }
+        // 5. Format
+        let out = match p.format {
+            Format::Jpg => ops::jpegsave_buffer_with_opts(
+                &img,
+                &ops::JpegsaveBufferOptions { q: 85, ..Default::default() },
+            )?,
+            Format::Png => ops::pngsave_buffer(&img)?,
+            Format::Webp => ops::webpsave_buffer(&img)?,
+            Format::Tif => ops::tiffsave_buffer(&img)?,
+            Format::Gif => ops::gifsave_buffer(&img)?,
+            Format::Pdf => return Err(ProcessError::UnsupportedFormat(Format::Pdf)),
+        };
+        Ok(out)
     }
 }

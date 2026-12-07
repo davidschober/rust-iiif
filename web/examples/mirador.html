@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mirador · client-side IIIF</title>
+  <link rel="stylesheet" href="common.css">
+  <!-- 1. Drop-in: registers the Service Worker that renders IIIF tiles in WebAssembly. -->
+  <script src="../register.js" data-badge></script>
+  <script src="common.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mirador@4.3.0/dist/mirador.min.js"></script>
+</head>
+<body>
+  <main class="full">
+    <div id="toolbar"></div>
+    <div id="mirador" class="viewer-host"></div>
+  </main>
+  <script>
+    Examples.header();
+    const status = Examples.idPicker(document.getElementById('toolbar'));
+
+    // 2. Start the viewer once the worker controls the page, so every
+    //    info.json / tile request Mirador (OpenSeadragon) makes goes through it.
+    Examples.whenReady(status).then(async () => {
+      if (!(await Examples.checkManifest(status))) return;
+      Mirador.viewer({
+        id: 'mirador',
+        windows: [{ manifestId: Examples.manifestUrl, thumbnailNavigationPosition: 'far-bottom' }],
+        catalog: [{ manifestId: Examples.manifestUrl }],
+        window: { allowClose: false, defaultSideBarPanel: 'info', sideBarOpenByDefault: false },
+        workspaceControlPanel: { enabled: false },
+      });
+    });
+  </script>
+</body>
+</html>

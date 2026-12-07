@@ -13,6 +13,8 @@ A high-performance IIIF Image API v3 server written in Rust, optimized for produ
     - **L1 (In-Memory)**: Fast access to frequently used tiles (using `moka`).
     - **L2 (Disk)**: Persistent cache for generated tiles to survive restarts.
 - **Proxy Caching**: Remote source files are cached locally in a proxy directory to ensure fast subsequent tile generation.
+- **Client-side rendering (WebAssembly)**: An optional Service Worker renders IIIF tiles in the browser from the raw source, offloading the server. See [Client-side rendering](#client-side-rendering-webassembly).
+- **Presentation manifests**: `/manifest/{identifier}` and `/manifest?ids=a,b` generate IIIF Presentation 3 manifests for viewers.
 
 ## Prerequisites
 
@@ -75,6 +77,86 @@ Access specific pages of a PDF by appending `:page:N` to the identifier.
 **Example**:
 `http://localhost:8080/iiif/3/document.pdf:page:0/full/512,/0/default.jpg`
 
+## Client-side rendering (WebAssembly)
+
+This idea was originally Justin Coyne's. He leveraged client-side processing in a viewer. This is an experiment to see if  it can be offloaded to the client for any viewer (clover, uv, etc) by adding a simple script in the head.  
+
+The image pipeline can also run in the browser. A Service Worker intercepts IIIF Image API requests made by `<img>` tags or any viewer, fetches the raw master from the server and renders the tile with a Rust → WebAssembly build of the same IIIF code the server uses (`crates/iiif-core`).
+
+```
+[ <img> / Mirador / Clover / UV ]
+      │ GET /iiif/3/{id}/{region}/{size}/{rotation}/{quality}.{format}
+      ▼
+[ Service Worker  web/sw.js ] ── Cache API: rendered tiles + source blocks
+      │ GET /source/{id}   (HTTP Range requests for TIFF, whole file otherwise)
+      ▼
+[ iiif_wasm  crates/iiif-wasm ] parse → plan → decode → region/size → rotate → quality → encode
+      │
+      ▼ synthesized 200 response (CORS headers), or fall back to the server
+```
+
+What runs in the browser:
+
+| Source | Client-side | Falls back to the server |
+| :--- | :--- | :--- |
+| Pyramidal/tiled TIFF | Reads only the IFDs and the tiles a request needs (Range requests), from the nearest pyramid level | planar config, unusual colour models |
+| JPEG / PNG / WebP / GIF / BMP | Whole file once, mip levels built on demand | images over the pixel budget (40 MP default) |
+| JPEG 2000 | Pure-Rust decode (`hayro-jpeg2000`) at the smallest wavelet resolution that satisfies the request | zoom levels whose decode would exceed the pixel budget |
+| PDF pages, `.pdf` output | none | always |
+
+Fallback is per request, so registering the worker never makes a page worse. Add `?iiif-wasm=off` to any image URL to force the server.
+
+### Build and try it
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130   # must match crates/iiif-wasm/Cargo.toml
+./scripts/build-wasm.sh                            # -> web/pkg/
+
+# sample images (6000x4000 pyramidal TIFF, JP2, JPEG, PNG...)
+python3 -m venv .venv && .venv/bin/pip install numpy pillow tifffile imagecodecs
+.venv/bin/python scripts/make-sample-images.py ./images
+
+./run.sh   # then open http://localhost:8080/iiif-wasm/examples/
+```
+
+Example pages (`web/examples/`), all using the Service Worker:
+
+- `img.html`: plain `<img>` tags hitting the Image API directly (regions, sizes, rotation, qualities, formats, a tile mosaic, side-by-side server comparison)
+- `mirador.html`: Mirador 4
+- `clover.html`: Clover IIIF (`<clover-viewer>` web component)
+- `uv.html`: Universal Viewer 4
+
+Every page accepts `?ids=a.tif,b.jpg` to show other identifiers. Open them on the host in `iiif.base_url` (default `localhost:8080`) so the worker sees the image URLs as same-origin.
+
+### Adding it to a page
+
+```html
+<script src="/iiif-wasm/register.js" data-badge></script>
+<script>IIIFWasm.ready.then(() => startYourViewer());</script>
+```
+
+`register.js` options: `data-service="<image prefix>|<source prefix>"` (default `/iiif/3/` and `/source/` on the page's origin), `data-max-pixels`, `data-scope`, `data-debug`, `data-badge` (live status panel). `window.IIIFWasm` exposes `ready`, `stats()`, `setEnabled(bool)`, `clearCache()`, `onTile(fn)` and `serverUrl(url)`.
+
+A Service Worker must come from the page's own origin. For viewers hosted elsewhere, copy `web/sw.js`, `web/register.js` and `web/pkg/` to that site and point `data-service` at this server (it sends CORS headers for `/iiif/3/` and `/source/`).
+
+### Server configuration
+
+```toml
+[wasm]
+enabled = true        # serve /iiif-wasm/ (worker, wasm bundle, examples)
+serve_source = true   # expose raw masters at /source/{id}; set false to keep masters private
+web_dir = "./web"
+```
+
+With `serve_source = false` the worker cannot get source bytes, and every request falls back to server rendering.
+
+A native harness runs the same renderer without a browser, including a simulated Range mode:
+
+```bash
+cargo run -p iiif-wasm --example render --release -- images/sample-pyramid.tif 0,0,1024,1024/512,/0/default.jpg out.jpg --ranged
+```
+
 ## Running with Docker
 
 You can run the Rust IIIF Server using Docker. This provides a consistent environment and avoids the need to install `libvips` directly on your host.
@@ -122,3 +204,5 @@ docker compose up -d
 - **Image Processing**: [libvips-rs](https://github.com/chandanpasunoori/libvips-rust-bindings)
 - **Caching**: [Moka](https://github.com/moka-rs/moka) for L1, Local disk for L2.
 - **Resolution**: Custom resolver for local and remote (S3/HTTP) sources.
+- **Shared IIIF logic**: `crates/iiif-core` (URL parsing, region/size planning, info.json), used by the server and the WASM client.
+- **Client renderer**: `crates/iiif-wasm` (`image`, `tiff`, `hayro-jpeg2000`, `wasm-bindgen`), driven by `web/sw.js`.

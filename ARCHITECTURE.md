@@ -18,6 +18,12 @@ graph TD
     Axum --> Processor["Image Processor (processor/mod.rs)"]
     Processor --> Libvips["libvips (via libvips-rs)"]
     Processor --> PDF["PDF Loader (processor/pdf.rs)"]
+    Axum --> Core["iiif-core (crates/iiif-core)"]
+    Axum --> Source["/source/{id} raw bytes + Range"]
+    SW["Service Worker (web/sw.js)"] --> Source
+    SW --> Wasm["iiif-wasm (crates/iiif-wasm)"]
+    Wasm --> Core
+    Client -.-> SW
 ```
 
 ## Components
@@ -28,9 +34,18 @@ graph TD
 - **Dependencies:** `axum`, `tower-http`
 
 ### IIIF Logic
-- **Purpose:** Parses IIIF Image API parameters (region, size, rotation, etc.) and generates Info JSON response.
-- **Location:** `src/iiif/`
-- **Dependencies:** `serde`, `serde_json`
+- **Purpose:** Parses IIIF Image API URLs, resolves region/size into a concrete pixel plan, builds info.json. Shared by server and WASM client.
+- **Location:** `crates/iiif-core/`
+- **Dependencies:** `serde`
+
+### Client-side renderer
+- **Purpose:** Renders IIIF tiles in the browser from raw source bytes (TIFF via Range requests, JPEG/PNG/WebP/GIF/BMP, JPEG 2000), falling back to the server per request.
+- **Location:** `crates/iiif-wasm/` (Rust → WebAssembly), `web/sw.js` (Service Worker), `web/register.js` (drop-in), `web/examples/`
+- **Dependencies:** `image`, `tiff`, `hayro-jpeg2000`, `wasm-bindgen`
+
+### Manifests
+- **Purpose:** Minimal IIIF Presentation 3 manifests for viewers.
+- **Location:** `src/manifest.rs`
 
 ### Image Processor
 - **Purpose:** Performs image manipulations using `libvips`. Handles PDFs and various image formats.
@@ -53,5 +68,4 @@ graph TD
 - **Concurrency:** Built on `tokio` for high-throughput async processing.
 
 ## Technical Debt
-- [ ] Handle `!w,h` in IIIF size parser (`src/iiif/parser.rs:58`)
 - [ ] Standardize error types across modules for better observability.

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Universal Viewer · client-side IIIF</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/universalviewer@4.4.4/dist/uv.css">
+  <!-- 1. Drop-in: registers the Service Worker that renders IIIF tiles in WebAssembly. -->
+  <script src="../register.js" data-badge></script>
+  <script src="common.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/universalviewer@4.4.4/dist/umd/UV.js"></script>
+  <style>
+    #uv { width: 100%; height: calc(100vh - 100px); min-height: 420px; }
+  </style>
+</head>
+<body>
+  <main class="full">
+    <div id="toolbar"></div>
+    <div id="uv" class="uv"></div>
+  </main>
+  <script>
+    Examples.header();
+    const status = Examples.idPicker(document.getElementById('toolbar'));
+
+    // 2. Initialise UV after the worker controls the page.
+    Examples.whenReady(status).then(async () => {
+      if (!(await Examples.checkManifest(status))) return;
+      UV.init('uv', { manifest: Examples.manifestUrl, embedded: true });
+    });
+  </script>
+</body>
+</html>

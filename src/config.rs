@@ -6,6 +6,19 @@ pub struct Config {
     pub iiif: IiifConfig,
     pub cache: CacheConfig,
     pub remote: Option<RemoteConfig>,
+    pub wasm: WasmConfig,
+}
+
+/// Client-side (WebAssembly / Service Worker) rendering support.
+#[derive(Debug, Deserialize, Clone)]
+pub struct WasmConfig {
+    /// Serve the Service Worker, WASM bundle and example pages under `/iiif-wasm/`.
+    pub enabled: bool,
+    /// Expose raw source files at `/source/{identifier}` (with HTTP Range support)
+    /// so browsers can render tiles themselves. Disable if masters must stay private.
+    pub serve_source: bool,
+    /// Directory containing `sw.js`, `register.js`, `pkg/` and `examples/`.
+    pub web_dir: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -46,6 +59,9 @@ impl Config {
             .set_default("cache.memory_limit", "512MB")?
             .set_default("cache.disk_cache_dir", "./cache")?
             .set_default("cache.disk_limit", "10GB")?
+            .set_default("wasm.enabled", true)?
+            .set_default("wasm.serve_source", true)?
+            .set_default("wasm.web_dir", "./web")?
             .build()?;
 
         settings.try_deserialize()

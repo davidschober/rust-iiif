@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Client-side IIIF rendering</title>
+  <link rel="stylesheet" href="common.css">
+  <script src="../register.js" data-badge></script>
+  <script src="common.js"></script>
+  <style>
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin: 14px 0; }
+    .cards a { display: block; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); text-decoration: none; color: var(--fg); }
+    .cards a strong { color: var(--accent); display: block; margin-bottom: 4px; }
+    .cards a span { color: var(--muted); font-size: 0.9em; }
+    table { border-collapse: collapse; width: 100%; max-width: 760px; font-size: 0.92em; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    #state { font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>IIIF tiles rendered in the browser</h1>
+    <p>
+      These pages load a Service Worker (<code>/iiif-wasm/sw.js</code>) with one <code>&lt;script&gt;</code> tag.
+      The worker intercepts IIIF Image API requests, fetches the raw source from this server
+      (<code>/source/{id}</code>, using HTTP Range requests for pyramidal TIFFs) and renders the tile with a
+      Rust → WebAssembly build of the same IIIF code the server uses. The server only serves bytes and <code>info.json</code>.
+    </p>
+    <p>Status: <span id="state">checking…</span></p>
+
+    <div class="cards">
+      <a href="img.html"><strong>&lt;img&gt; tags</strong><span>Direct Image API URLs: regions, sizes, rotation, quality, formats, a tile mosaic, server comparison.</span></a>
+      <a href="mirador.html"><strong>Mirador 4</strong><span>Deep zoom through OpenSeadragon, multi-canvas manifest.</span></a>
+      <a href="clover.html"><strong>Clover IIIF</strong><span>The <code>&lt;clover-viewer&gt;</code> web component.</span></a>
+      <a href="uv.html"><strong>Universal Viewer 4</strong><span>UV's OpenSeadragon-based image view.</span></a>
+    </div>
+
+    <h2>What runs where</h2>
+    <table>
+      <tr><th>Source</th><th>In the browser</th><th>Falls back to the server</th></tr>
+      <tr><td>Pyramidal / tiled TIFF</td><td>IFDs and only the tiles a request needs, via Range requests, from the closest pyramid level</td><td>planar or unusual colour models</td></tr>
+      <tr><td>JPEG, PNG, WebP, GIF, BMP</td><td>whole file downloaded once, mip levels built on demand</td><td>images over the pixel budget (40 MP by default)</td></tr>
+      <tr><td>JPEG 2000</td><td>pure-Rust decode at the smallest wavelet resolution that satisfies the request</td><td>zoom levels whose decode would exceed the pixel budget</td></tr>
+      <tr><td>PDF (<code>file.pdf:page:N</code>)</td><td>none</td><td>always</td></tr>
+      <tr><td><code>.pdf</code> output format</td><td>none</td><td>always</td></tr>
+    </table>
+
+    <h2>Add it to any page</h2>
+<pre>&lt;script src="https://your-iiif-host/iiif-wasm/register.js" data-badge&gt;&lt;/script&gt;
+&lt;script&gt;
+  IIIFWasm.ready.then(() =&gt; startYourViewer());
+&lt;/script&gt;</pre>
+    <p class="muted">
+      Service Workers must be served from the page's own origin, so for viewers hosted elsewhere, copy
+      <code>web/sw.js</code>, <code>web/register.js</code> and <code>web/pkg/</code> to that site and point the worker at
+      your image server with <code>data-service="https://iiif.example.org/iiif/3/|https://iiif.example.org/source/"</code>.
+      The server sends CORS headers for this.
+    </p>
+
+    <h2>Using other images</h2>
+    <p>
+      The example pages default to the files written by <code>scripts/make-sample-images.py</code>. Add
+      <code>?ids=a.tif,b.jpg</code> to any page to use other identifiers from <code>source_dir</code> or remote storage.
+    </p>
+    <p class="muted">Current identifiers: <code id="ids"></code></p>
+  </main>
+  <script>
+    Examples.header();
+    document.getElementById('ids').textContent = Examples.ids.join(', ');
+    IIIFWasm.ready.then(async (r) => {
+      const el = document.getElementById('state');
+      if (!r.active) { el.textContent = `inactive: ${r.reason}`; return; }
+      const s = await IIIFWasm.stats();
+      el.textContent = s && s.wasm ? `Service Worker active, WebAssembly loaded${s.enabled ? '' : ' (client rendering disabled)'}` : 'Service Worker active, WebAssembly failed to load';
+    });
+  </script>
+</body>
+</html>
