@@ -144,6 +144,8 @@ For each image service the worker looks for the raw file, in this order:
    Any IIIF server can opt in the same way. Without such a link the publisher hasn't offered the master, and the worker leaves that service alone.
 3. **Nothing found**: requests go to the IIIF server unchanged.
 
+**Static level 0 hosts.** If a service is level 0 or untiled (e.g. a GitHub Pages site that publishes only previews plus a `seeAlso` TIFF), the worker upgrades the `info.json` it hands to pages it controls: it adds a tile grid and level 2 features, so viewers deep-zoom through the worker. It only does this after the source opens, so a viewer is never promised tiles that would 404. The published file is untouched. Disable with `upgradeInfo=0` on the worker URL.
+
 A **static** template (`data-static`) declares that nothing serves IIIF behind the prefix. The worker then also synthesises `info.json`, and there is no server to fall back to. The source host needs `Range` support and CORS (`Access-Control-Allow-Origin`, `Access-Control-Allow-Headers: Range`, `Access-Control-Expose-Headers: Content-Range, Content-Length`).
 
 ### Adding it to a page
@@ -178,6 +180,10 @@ importScripts(self.IIIF_WASM_BASE + 'sw.js');
 | `data-max-pixels`, `data-scope`, `data-debug`, `data-badge` | pixel budget, worker scope, logging, live status panel |
 
 Templates are sent to the worker at runtime (and persisted), so pages with different templates share one worker without re-installing it. `window.IIIFWasm` exposes `ready`, `configure(templates)`, `stats()` (including how each service resolved, and recent fallbacks with reasons), `setEnabled(bool)`, `clearCache()`, `onTile(fn)` and `serverUrl(url)`.
+
+### Releases for other sites
+
+Sites that embed the client (e.g. [absolutezero](https://github.com/davidschober/absolutezero) with `tiles: browser`) pin a released tarball rather than building Rust. Pushing a tag `client-vX.Y.Z` runs `.github/workflows/client-release.yml`, which builds the client and publishes `iiif-wasm-client-X.Y.Z.tar.gz` (`iiif-wasm/` with `sw.js`, `register.js`, `pkg/`, `VERSION`) and its SHA-256 as a GitHub Release. Locally: `scripts/package-client.sh X.Y.Z` writes the same tarball to `dist/`.
 
 ### Server configuration
 
