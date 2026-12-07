@@ -1,0 +1,678 @@
+/*
+ * IIIF client-side rendering Service Worker.
+ *
+ *   [ <img> / OpenSeadragon / Mirador / Clover / UV ]
+ *        │ GET {image-service}/{region}/{size}/{rotation}/{quality}.{format}
+ *        ▼
+ *   [ this Service Worker ] ── Cache API: rendered tiles + source blocks
+ *        │ GET {source URL}  (HTTP Range for TIFF, whole file otherwise)
+ *        ▼
+ *   [ iiif_wasm (Rust → WebAssembly) ] decode → region → size → rotate → quality → encode
+ *        │
+ *        ▼ synthesized 200 response (CORS enabled)
+ *
+ * Works in front of ANY IIIF Image API server. For each image service the
+ * worker needs the URL of the raw source file, found (in order) from:
+ *   1. a template:  prefix "https://iiif.x.org/iiif/3/" -> "https://bucket.s3.amazonaws.com/{id}"
+ *   2. discovery:   `seeAlso` in the service's info.json pointing at an image file
+ *                   (e.g. { "id": ".../master.tif", "type": "Dataset", "format": "image/tiff" })
+ *   3. nothing found: the request goes to the IIIF server untouched.
+ * A template marked `static` needs no IIIF server at all: the worker also
+ * answers info.json itself, and there is no server to fall back to.
+ *
+ * Anything the WASM module can't handle (PDF, unsupported formats, images over
+ * the pixel budget, `?iiif-wasm=off`) goes to the server, so registering this
+ * worker never makes a page worse.
+ *
+ * Configuration (all optional), merged in this order:
+ *   self.IIIF_WASM_CONFIG = { templates: [{ prefix, source, static }], discover, maxPixels, ... }
+ *                           (set by a one-line shim before importScripts, see README)
+ *   query string of the worker URL:
+ *     template=<prefix>|<source template with {id}>   (repeatable)
+ *     static=<prefix>|<source template with {id}>     (repeatable; no IIIF server behind prefix)
+ *     service=<prefix>|<source prefix>                (legacy: same as template=<prefix>|<source prefix>{id})
+ *     discover=0          disable seeAlso discovery
+ *     maxPixels=<n>       largest decode/output in pixels (default 40M)
+ *     maxSourceMB=<n>     largest non-ranged source to download (default 200)
+ *     tileCache=<n>       rendered tiles kept in the Cache API (default 3000)
+ *     debug=1
+ *   runtime: postMessage({ type: 'configure', templates: [...] }) from register.js
+ *            (persisted, so it survives worker restarts)
+ *
+ * When loaded through a shim on another origin, set `self.IIIF_WASM_BASE` to the
+ * directory containing this file so the WASM bundle can be found.
+ */
+
+/* global wasm_bindgen */
+'use strict';
+
+const BASE = self.IIIF_WASM_BASE || new URL('.', self.location.href).href;
+importScripts(new URL('pkg/iiif_wasm.js', BASE).href);
+
+const VERSION = 'v1';
+const TILE_CACHE = `iiif-wasm-tiles-${VERSION}`;
+const SOURCE_CACHE = `iiif-wasm-sources-${VERSION}`;
+const META_CACHE = `iiif-wasm-meta-${VERSION}`;
+const SETTINGS_KEY = new URL('__iiif-wasm/settings', self.registration.scope).href;
+
+const params = new URL(self.location.href).searchParams;
+const OPTS = self.IIIF_WASM_CONFIG || {};
+const num = (v) => (v == null || v === '' ? undefined : Number(v));
+const CONFIG = {
+  templates: [],
+  discover: params.get('discover') ? params.get('discover') !== '0' : OPTS.discover !== false,
+  maxPixels: num(params.get('maxPixels')) || OPTS.maxPixels || 40_000_000,
+  maxSourceBytes: (num(params.get('maxSourceMB')) || OPTS.maxSourceMB || 200) * 1024 * 1024,
+  tileCacheEntries: num(params.get('tileCache')) || OPTS.tileCache || 3000,
+  maxOpenSources: 6,
+  debug: params.get('debug') === '1' || !!OPTS.debug,
+};
+
+function addTemplate(t) {
+  if (!t || !t.prefix || !t.source) return;
+  const tpl = {
+    prefix: new URL(t.prefix, self.location.origin).href,
+    source: t.source.includes('{id}') ? t.source : `${t.source}{id}`,
+    static: !!t.static,
+  };
+  tpl.source = tpl.source.startsWith('http') ? tpl.source : new URL(tpl.source, self.location.origin).href.replace('%7Bid%7D', '{id}');
+  CONFIG.templates = CONFIG.templates.filter((x) => x.prefix !== tpl.prefix);
+  CONFIG.templates.push(tpl);
+  CONFIG.templates.sort((a, b) => b.prefix.length - a.prefix.length); // most specific first
+}
+const pair = (s) => s.split('|');
+(OPTS.templates || []).forEach(addTemplate);
+params.getAll('template').map(pair).forEach(([prefix, source]) => addTemplate({ prefix, source }));
+params.getAll('static').map(pair).forEach(([prefix, source]) => addTemplate({ prefix, source, static: true }));
+params.getAll('service').map(pair).forEach(([prefix, source]) => addTemplate({ prefix, source: `${source}{id}` }));
+
+const log = (...a) => CONFIG.debug && console.log('[iiif-wasm]', ...a);
+
+// ---------------------------------------------------------------------------
+// WASM bootstrap
+// ---------------------------------------------------------------------------
+
+let wasm = null; // the wasm_bindgen namespace once initialised
+let wasmBroken = false;
+const wasmReady = wasm_bindgen({ module_or_path: new URL('pkg/iiif_wasm_bg.wasm', BASE).href })
+  .then(() => {
+    wasm = wasm_bindgen;
+    log('wasm ready, block size', wasm.blockSize());
+  })
+  .catch((e) => {
+    wasmBroken = true;
+    console.warn('[iiif-wasm] failed to initialise WebAssembly; passing requests through', e);
+  });
+
+// ---------------------------------------------------------------------------
+// Settings + stats
+// ---------------------------------------------------------------------------
+
+let enabled = true;
+let runtimeTemplates = [];
+const saveSettings = async () =>
+  (await caches.open(META_CACHE)).put(SETTINGS_KEY, new Response(JSON.stringify({ enabled, templates: runtimeTemplates })));
+const settingsReady = caches
+  .open(META_CACHE)
+  .then((c) => c.match(SETTINGS_KEY))
+  .then((r) => (r ? r.json() : null))
+  .then((s) => {
+    if (s && typeof s.enabled === 'boolean') enabled = s.enabled;
+    if (s && Array.isArray(s.templates)) {
+      runtimeTemplates = s.templates;
+      s.templates.forEach(addTemplate);
+    }
+  })
+  .catch(() => {});
+
+const stats = { wasm: 0, cache: 0, server: 0, badRequest: 0, errors: 0, sourceBytes: 0, rangeRequests: 0, renderMs: 0 };
+const channel = 'BroadcastChannel' in self ? new BroadcastChannel('iiif-wasm') : null;
+
+function report(kind, url, extra = {}) {
+  stats[kind] = (stats[kind] || 0) + 1;
+  if (channel) channel.postMessage({ type: 'tile', kind, url, stats: { ...stats }, ...extra });
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle
+// ---------------------------------------------------------------------------
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(wasmReady.then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      const keep = new Set([TILE_CACHE, SOURCE_CACHE, META_CACHE]);
+      for (const name of await caches.keys()) {
+        if (name.startsWith('iiif-wasm-') && !keep.has(name)) await caches.delete(name);
+      }
+      await self.clients.claim();
+    })(),
+  );
+});
+
+self.addEventListener('message', (event) => {
+  const msg = event.data || {};
+  const reply = (data) => (event.ports && event.ports[0] ? event.ports[0].postMessage(data) : null);
+  (async () => {
+    switch (msg.type) {
+      case 'stats': {
+        const services = {};
+        for (const [base, p] of serviceCache) {
+          const r = await p.catch((e) => ({ source: null, reason: String(e) }));
+          services[base] = r.source ? `${r.via}: ${r.source}` : `server (${r.reason})`;
+        }
+        reply({ enabled, stats: { ...stats }, config: CONFIG, wasm: !!wasm && !wasmBroken, sources: [...sources.keys()], services, recentFallbacks });
+        break;
+      }
+      case 'set-enabled':
+        await settingsReady;
+        enabled = !!msg.value;
+        await saveSettings();
+        reply({ enabled });
+        break;
+      case 'configure': {
+        await settingsReady;
+        const incoming = (msg.templates || []).filter((t) => t && t.prefix && t.source);
+        for (const t of incoming) {
+          runtimeTemplates = runtimeTemplates.filter((x) => x.prefix !== t.prefix).concat([t]);
+          addTemplate(t);
+        }
+        if (incoming.length) {
+          serviceCache.clear();
+          noSource.clear();
+          await saveSettings();
+        }
+        reply({ templates: CONFIG.templates });
+        break;
+      }
+      case 'clear':
+        for (const entry of sources.values()) entry.then((e) => e.src && e.src.free()).catch(() => {});
+        sources.clear();
+        serviceCache.clear();
+        noSource.clear();
+        await Promise.all([caches.delete(TILE_CACHE), caches.delete(SOURCE_CACHE), caches.delete(META_CACHE)]);
+        await saveSettings(); // META_CACHE also held settings
+        for (const k of Object.keys(stats)) stats[k] = 0;
+        reply({ cleared: true });
+        break;
+      default:
+        reply({ error: 'unknown message' });
+    }
+  })().catch((e) => reply({ error: String(e) }));
+});
+
+// ---------------------------------------------------------------------------
+// Request routing
+// ---------------------------------------------------------------------------
+
+const QUALITY_FORMAT = /^(default|color|gray|bitonal)\.(jpg|jpeg|png|webp|gif|tif|tiff|jp2|pdf)$/;
+const ROTATION = /^!?\d+(\.\d+)?$/;
+
+/**
+ * Recognise IIIF Image API URLs on any host:
+ *   {base}/info.json                                   -> { base, info: true }
+ *   {base}/{region}/{size}/{rotation}/{quality}.{fmt}  -> { base, params }
+ */
+function parseIiifUrl(url) {
+  const path = url.origin + url.pathname;
+  if (path.endsWith('/info.json')) {
+    const base = path.slice(0, -'/info.json'.length);
+    return base.length > url.origin.length + 1 ? { base, info: true } : null;
+  }
+  const segs = path.split('/');
+  if (segs.length < 8) return null; // "https:", "", host, id, + 4 params
+  const tail = segs.slice(-4);
+  if (!QUALITY_FORMAT.test(tail[3]) || !ROTATION.test(decodeURIComponentSafe(tail[2]))) return null;
+  let decoded;
+  try {
+    decoded = tail.map(decodeURIComponent).join('/');
+  } catch {
+    return null;
+  }
+  return { base: segs.slice(0, -4).join('/'), params: decoded };
+}
+
+function decodeURIComponentSafe(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+function templateFor(base) {
+  return CONFIG.templates.find((t) => (base + '/').startsWith(t.prefix));
+}
+
+// Image services already known to have no usable source: skip them synchronously.
+const noSource = new Set();
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.searchParams.get('iiif-wasm') === 'off') return; // explicit bypass
+  const m = parseIiifUrl(url);
+  if (!m || noSource.has(m.base)) return;
+  if (!templateFor(m.base) && !CONFIG.discover) return;
+  if (m.info) {
+    event.respondWith(handleInfo(req, m));
+  } else {
+    event.respondWith(handleImage(req, url, m));
+  }
+});
+
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'X-IIIF-Renderer' };
+
+// ---------------------------------------------------------------------------
+// Source resolution: template -> seeAlso discovery -> none
+// ---------------------------------------------------------------------------
+
+const serviceCache = new Map(); // image service base -> Promise<{ source, via, static, reason }>
+
+function resolveService(base) {
+  let p = serviceCache.get(base);
+  if (!p) {
+    p = resolveServiceUncached(base).catch((e) => ({ source: null, reason: String(e) }));
+    serviceCache.set(base, p);
+    p.then((r) => {
+      if (!r.source) noSource.add(base);
+    });
+    if (serviceCache.size > 500) serviceCache.delete(serviceCache.keys().next().value);
+  }
+  return p;
+}
+
+async function resolveServiceUncached(base) {
+  await settingsReady;
+  const t = templateFor(base);
+  if (t) {
+    const id = (base + '/').slice(t.prefix.length).replace(/\/$/, '');
+    return { source: t.source.replace('{id}', id), via: 'template', static: t.static };
+  }
+  if (!CONFIG.discover) return { source: null, reason: 'no template' };
+  const info = await fetchInfoJson(`${base}/info.json`);
+  const source = seeAlsoSource(info, `${base}/info.json`);
+  return source ? { source, via: 'seeAlso' } : { source: null, reason: 'no seeAlso source in info.json' };
+}
+
+/** Pick an image file advertised in info.json `seeAlso` (Image API 3) or `seeAlso`/`rendering` (v2). */
+function seeAlsoSource(info, infoUrl) {
+  if (!info || typeof info !== 'object') return null;
+  const links = [].concat(info.seeAlso || [], info.rendering || []);
+  const isImage = (l) => /^image\//.test(l.format || '') && !/svg/.test(l.format || '');
+  const rank = (l) => (/(tiff|jp2|jpx)/.test(l.format) ? 0 : 1); // prefer masters over derivatives
+  const candidates = links.filter((l) => l && (l.id || l['@id']) && isImage(l)).sort((a, b) => rank(a) - rank(b));
+  const c = candidates[0];
+  return c ? new URL(c.id || c['@id'], infoUrl).href : null;
+}
+
+/** info.json for discovery: network first (it may have gained a seeAlso), cache when offline. */
+async function fetchInfoJson(url) {
+  const cache = await caches.open(META_CACHE);
+  let res;
+  try {
+    res = await fetch(url, { mode: 'cors', credentials: 'omit' });
+    if (!res.ok) throw new Error(`info.json ${res.status}`);
+    cache.put(url, res.clone()).catch(() => {});
+  } catch (e) {
+    res = await cache.match(url);
+    if (!res) throw e;
+  }
+  return res.json();
+}
+
+async function handleInfo(req, m) {
+  // Only templates matter here; discovery happens from the response below.
+  const svc = templateFor(m.base)
+    ? await resolveService(m.base)
+    : (await (serviceCache.get(m.base) || Promise.resolve(null))) || { source: null, static: false };
+  const cache = await caches.open(META_CACHE);
+
+  if (svc.static) {
+    // No IIIF server behind this prefix: describe the source ourselves.
+    try {
+      await wasmReady;
+      const entry = await getSource(svc.source);
+      if (entry.passthrough) throw new Error(entry.reason);
+      return new Response(entry.src.infoJson(m.base), {
+        headers: { 'Content-Type': 'application/json', 'X-IIIF-Renderer': 'wasm', ...CORS },
+      });
+    } catch (e) {
+      return new Response(`Cannot open source for ${m.base}: ${e.message || e}`, { status: 502, headers: CORS });
+    }
+  }
+
+  // Network first: the server's info.json is authoritative (ids, tiles...).
+  try {
+    const res = await fetch(req);
+    if (res.ok && res.type !== 'opaque') {
+      cache.put(req.url, res.clone()).catch(() => {});
+      // A fresh info.json is authoritative for discovery: (re)prime the
+      // resolution so tiles don't refetch it and stale verdicts are replaced.
+      if (CONFIG.discover && !templateFor(m.base)) {
+        const info = await res.clone().json().catch(() => null);
+        const source = seeAlsoSource(info, req.url);
+        const r = source ? { source, via: 'seeAlso' } : { source: null, reason: 'no seeAlso source in info.json' };
+        serviceCache.set(m.base, Promise.resolve(r));
+        if (source) noSource.delete(m.base);
+        else noSource.add(m.base);
+      }
+    }
+    return res;
+  } catch (err) {
+    const cached = await cache.match(req.url);
+    if (cached) return cached;
+    // Offline and never seen: synthesise from an already-open source.
+    const entry = svc.source && sources.get(svc.source);
+    const e = entry && (await entry.catch(() => null));
+    if (e && e.src && e.src.isOpen) {
+      return new Response(e.src.infoJson(m.base), { headers: { 'Content-Type': 'application/json', ...CORS } });
+    }
+    throw err;
+  }
+}
+
+async function handleImage(req, url, m) {
+  await settingsReady;
+  if (!enabled) return fetch(req);
+  const cacheKey = url.origin + url.pathname;
+  const t0 = performance.now();
+  let svc = { static: false };
+  // With no IIIF server behind a static prefix there is nothing to fall back to.
+  const fallback = (reason) =>
+    svc.static
+      ? (report('errors', cacheKey, { reason }),
+        new Response(`Client-side rendering failed: ${reason}`, { status: 502, headers: { 'Content-Type': 'text/plain', ...CORS } }))
+      : passthrough(req, cacheKey, reason);
+
+  try {
+    const tiles = await caches.open(TILE_CACHE);
+    const hit = await tiles.match(cacheKey);
+    if (hit) {
+      report('cache', cacheKey);
+      return hit;
+    }
+
+    svc = await resolveService(m.base);
+    if (!svc.source) return passthrough(req, cacheKey, svc.reason);
+
+    await wasmReady;
+    if (wasmBroken || !wasm) return fallback('wasm unavailable');
+
+    const entry = await getSource(svc.source);
+    if (entry.passthrough) return fallback(entry.reason);
+
+    const out = await renderWithData(entry, m.params);
+    if (out.status === 'ok') {
+      const body = out.takeBytes();
+      const headers = {
+        'Content-Type': out.contentType,
+        'Content-Length': String(body.byteLength),
+        'Cache-Control': 'public, max-age=86400',
+        'X-IIIF-Renderer': 'wasm',
+        ...CORS,
+      };
+      out.free();
+      const res = new Response(body, { status: 200, headers });
+      tiles.put(cacheKey, res.clone()).then(trimTileCache).catch(() => {});
+      const ms = performance.now() - t0;
+      stats.renderMs += ms;
+      report('wasm', cacheKey, { ms: Math.round(ms), source: entry.src.kind });
+      return res;
+    }
+    if (out.status === 'bad_request') {
+      const msg = out.message;
+      out.free();
+      report('badRequest', cacheKey);
+      return new Response(msg, { status: 400, headers: { 'Content-Type': 'text/plain', ...CORS } });
+    }
+    const reason = `${out.status}: ${out.message}`;
+    out.free();
+    return fallback(reason);
+  } catch (err) {
+    if (err instanceof WebAssembly.RuntimeError) {
+      // A trap leaves the instance in an undefined state; stop using it.
+      wasmBroken = true;
+      sources.clear();
+    }
+    stats.errors++;
+    console.warn('[iiif-wasm] render failed', cacheKey, err);
+    return fallback(String(err));
+  }
+}
+
+const recentFallbacks = []; // last few { url, reason } for debugging via IIIFWasm.stats()
+
+async function passthrough(req, url, reason) {
+  log('server:', url, reason);
+  recentFallbacks.push({ url, reason });
+  if (recentFallbacks.length > 20) recentFallbacks.shift();
+  report('server', url, { reason });
+  return fetch(req);
+}
+
+// ---------------------------------------------------------------------------
+// Sources (one per identifier), kept open in an LRU
+// ---------------------------------------------------------------------------
+
+const sources = new Map(); // sourceUrl -> Promise<entry>
+
+function getSource(key) {
+  let p = sources.get(key);
+  if (p) {
+    sources.delete(key); // refresh LRU position
+    sources.set(key, p);
+    return p;
+  }
+  p = openSource(key).catch((e) => ({ passthrough: true, reason: String(e) }));
+  sources.set(key, p);
+  while (sources.size > CONFIG.maxOpenSources) {
+    const [oldKey, oldP] = sources.entries().next().value;
+    sources.delete(oldKey);
+    oldP.then((e) => e.src && e.src.free()).catch(() => {});
+  }
+  return p;
+}
+
+async function openSource(url) {
+  // PDFs are paged by the server (`file.pdf:page:N`); never fetch them raw.
+  if (url.includes(':page:') || /\.pdf([?#]|$)/i.test(url)) {
+    return { passthrough: true, reason: 'pdf' };
+  }
+  const validator = await sourceValidator(url);
+  const entry = { url, inflight: new Map(), validator, src: null };
+
+  const first = await fetchBlockRange(entry, 0, 0, true);
+  const total = first.total;
+  const kind = wasm.sniffFormat(first.bytes.subarray(0, 32));
+  log('open', url, kind, total, 'bytes');
+
+  if (!wasm.canDecode(kind)) return { passthrough: true, reason: `format ${kind}` };
+
+  if (wasm.supportsRanges(kind) && total > first.bytes.byteLength) {
+    entry.src = wasm.IiifSource.ranged(total, CONFIG.maxPixels);
+    entry.src.addBlocks(0, first.bytes);
+    const opened = await renderWithData(entry, null);
+    if (opened.status !== 'ok') {
+      const reason = `${opened.status}: ${opened.message}`;
+      opened.free();
+      entry.src.free();
+      return { passthrough: true, reason };
+    }
+    opened.free();
+    return entry;
+  }
+
+  // Formats that need the whole file.
+  if (total > CONFIG.maxSourceBytes) return { passthrough: true, reason: `source too large (${total} bytes)` };
+  let bytes = first.bytes;
+  if (total > bytes.byteLength) bytes = await fetchWhole(entry);
+  try {
+    entry.src = wasm.IiifSource.fromBytes(bytes, CONFIG.maxPixels);
+  } catch (e) {
+    return { passthrough: true, reason: String(e) };
+  }
+  return entry;
+}
+
+/**
+ * Run `render(params)` (or `open()` when params is null), fetching any byte
+ * blocks the decoder asks for, until it produces a final outcome.
+ */
+async function renderWithData(entry, params) {
+  for (let round = 0; round < 64; round++) {
+    const out = params === null ? entry.src.open() : entry.src.render(params);
+    if (out.status !== 'need') return out;
+    const blocks = Array.from(out.blocks);
+    out.free();
+    await fetchBlocks(entry, blocks);
+  }
+  throw new Error('too many data round trips');
+}
+
+// ---------------------------------------------------------------------------
+// Byte fetching: Cache API first, then HTTP Range requests (coalesced)
+// ---------------------------------------------------------------------------
+
+const blockKey = (entry, i) => `${entry.url}?iiif-wasm-block=${i}&v=${encodeURIComponent(entry.validator)}`;
+
+/** Last-Modified/Content-Length validator; cached blocks are keyed by it so a changed master is never mixed with stale bytes. */
+async function sourceValidator(url) {
+  try {
+    const res = await fetch(url, { method: 'HEAD' });
+    if (!res.ok) throw new Error(`HEAD ${res.status}`);
+    return [res.headers.get('etag'), res.headers.get('last-modified'), res.headers.get('content-length')].join('|');
+  } catch (e) {
+    if (e instanceof TypeError) {
+      // Offline: fall back to the last validator we saw.
+      const meta = await (await caches.open(META_CACHE)).match(`${url}?iiif-wasm-validator`);
+      if (meta) return meta.text();
+    }
+    throw e;
+  }
+}
+
+async function rememberValidator(entry) {
+  const meta = await caches.open(META_CACHE);
+  await meta.put(`${entry.url}?iiif-wasm-validator`, new Response(entry.validator));
+}
+
+async function fetchBlocks(entry, blocks) {
+  const cache = await caches.open(SOURCE_CACHE);
+  const missing = [];
+  await Promise.all(
+    blocks.map(async (i) => {
+      if (entry.inflight.has(i)) return entry.inflight.get(i);
+      const hit = await cache.match(blockKey(entry, i));
+      if (hit) {
+        entry.src.addBlocks(i, new Uint8Array(await hit.arrayBuffer()));
+      } else {
+        missing.push(i);
+      }
+    }),
+  );
+  missing.sort((a, b) => a - b);
+  // Coalesce consecutive blocks into single Range requests.
+  const runs = [];
+  for (const i of missing) {
+    const last = runs[runs.length - 1];
+    if (last && last[1] === i - 1) last[1] = i;
+    else runs.push([i, i]);
+  }
+  await Promise.all(
+    runs.map(([a, b]) => {
+      const p = fetchBlockRange(entry, a, b, false).then(({ bytes, firstBlock }) => {
+        if (entry.src) entry.src.addBlocks(firstBlock, bytes);
+      });
+      for (let i = a; i <= b; i++) entry.inflight.set(i, p);
+      return p.finally(() => {
+        for (let i = a; i <= b; i++) entry.inflight.delete(i);
+      });
+    }),
+  );
+  // Blocks that were already in flight from another request.
+  await Promise.all(blocks.map((i) => entry.inflight.get(i)).filter(Boolean));
+}
+
+/** Fetch blocks a..b (inclusive). Returns { bytes, total }. */
+async function fetchBlockRange(entry, a, b, isFirst) {
+  const BS = wasm.blockSize();
+  const cache = await caches.open(SOURCE_CACHE);
+
+  if (isFirst) {
+    const hit = await cache.match(blockKey(entry, 0));
+    const meta = await cache.match(`${blockKey(entry, 0)}&meta`);
+    if (hit && meta) {
+      return { bytes: new Uint8Array(await hit.arrayBuffer()), total: Number(await meta.text()), firstBlock: 0 };
+    }
+  }
+
+  const start = a * BS;
+  const end = (b + 1) * BS - 1;
+  const res = await fetch(entry.url, { headers: { Range: `bytes=${start}-${end}` } });
+  stats.rangeRequests++;
+  if (!res.ok) throw new Error(`source ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  stats.sourceBytes += bytes.byteLength;
+
+  let total;
+  let offset = start;
+  if (res.status === 206) {
+    const cr = res.headers.get('content-range') || '';
+    total = Number(cr.split('/')[1]);
+    if (!Number.isFinite(total)) throw new Error('missing Content-Range total');
+  } else {
+    // Server ignored the Range header and sent the whole file.
+    total = bytes.byteLength;
+    offset = 0;
+  }
+
+  // Store each complete block (and the trailing partial block at EOF).
+  const puts = [];
+  for (let pos = 0; pos < bytes.byteLength; pos += BS) {
+    const i = (offset + pos) / BS;
+    const chunk = bytes.subarray(pos, Math.min(pos + BS, bytes.byteLength));
+    if (chunk.byteLength === BS || offset + pos + chunk.byteLength === total) {
+      puts.push(cache.put(blockKey(entry, i), new Response(chunk.slice())));
+    }
+  }
+  if (isFirst) {
+    puts.push(cache.put(`${blockKey(entry, 0)}&meta`, new Response(String(total))));
+    puts.push(rememberValidator(entry));
+  }
+  Promise.all(puts).catch(() => {});
+
+  return { bytes, total, firstBlock: offset / BS };
+}
+
+/** Whole-file download for formats without random access (JPEG, PNG, JP2...). */
+async function fetchWhole(entry) {
+  const cache = await caches.open(SOURCE_CACHE);
+  const key = `${entry.url}?iiif-wasm-whole&v=${encodeURIComponent(entry.validator)}`;
+  const hit = await cache.match(key);
+  if (hit) return new Uint8Array(await hit.arrayBuffer());
+  const res = await fetch(entry.url);
+  if (!res.ok) throw new Error(`source ${res.status}`);
+  const buf = await res.arrayBuffer();
+  stats.sourceBytes += buf.byteLength;
+  cache.put(key, new Response(buf.slice(0))).catch(() => {});
+  return new Uint8Array(buf);
+}
+
+// ---------------------------------------------------------------------------
+// Tile cache size control (the Cache API has no eviction of its own)
+// ---------------------------------------------------------------------------
+
+let putsSinceTrim = 0;
+async function trimTileCache() {
+  if (++putsSinceTrim < 100) return;
+  putsSinceTrim = 0;
+  const cache = await caches.open(TILE_CACHE);
+  const keys = await cache.keys(); // insertion order
+  const excess = keys.length - CONFIG.tileCacheEntries;
+  for (let i = 0; i < excess; i++) await cache.delete(keys[i]);
+}

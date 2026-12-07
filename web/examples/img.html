@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Image API via img tags · client-side IIIF</title>
+  <link rel="stylesheet" href="common.css">
+  <!-- The only integration needed: plain <img src="/iiif/3/..."> tags are
+       intercepted by the Service Worker and rendered in WebAssembly. -->
+  <script src="../register.js" data-badge></script>
+  <script src="common.js"></script>
+  <style>
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+    figure { margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
+    figure .pair { display: grid; grid-template-columns: 1fr; gap: 6px; }
+    body.compare figure .pair { grid-template-columns: 1fr 1fr; }
+    figure img {
+      display: block; width: 100%; height: 190px; object-fit: contain;
+      background: repeating-conic-gradient(#8882 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+      border-radius: 6px;
+    }
+    figure .server { display: none; }
+    body.compare figure .server { display: block; }
+    figcaption { margin-top: 8px; font-size: 0.85em; }
+    figcaption code { word-break: break-all; }
+    .tag { font-size: 0.75em; color: var(--muted); }
+    .mosaic { display: grid; gap: 0; background: var(--card); border: 1px solid var(--border); padding: 8px; border-radius: 10px; width: fit-content; max-width: 100%; overflow: auto; }
+    .mosaic img { display: block; }
+    .mosaic.gaps { gap: 2px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 10px 0 18px; }
+    #custom { width: min(520px, 100%); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>IIIF Image API with plain <code>&lt;img&gt;</code> tags</h1>
+    <p>
+      Every image on this page is an ordinary <code>&lt;img src="/iiif/3/{id}/{region}/{size}/{rotation}/{quality}.{format}"&gt;</code>.
+      No viewer and no JavaScript image code: the Service Worker answers each request by rendering the
+      tile in WebAssembly from the raw source (fetched once from <code>/source/{id}</code>, with HTTP Range requests for TIFFs).
+      Turn on <em>Compare</em> to load the same URL from the server (<code>?iiif-wasm=off</code>) next to it.
+    </p>
+
+    <div class="controls">
+      <label>Identifier <select id="id"></select></label>
+      <label><input type="checkbox" id="compare"> Compare with server rendering</label>
+      <span class="muted" id="status"></span>
+    </div>
+
+    <h2>Region, size, rotation, quality, format</h2>
+    <div class="grid" id="grid"></div>
+
+    <h2>Tiles assembled from separate requests</h2>
+    <p class="muted" id="mosaic-note"></p>
+    <label class="muted"><input type="checkbox" id="gaps"> show tile seams</label>
+    <div class="mosaic" id="mosaic"></div>
+
+    <h2>Try any request</h2>
+    <div class="controls">
+      <input id="custom" type="text" value="pct:25,25,50,50/!600,600/0/default.jpg" aria-label="IIIF parameters">
+      <button type="button" id="go">Render</button>
+    </div>
+    <div class="grid" id="custom-out"></div>
+
+    <h2>Embed it yourself</h2>
+<pre>&lt;script src="/iiif-wasm/register.js"&gt;&lt;/script&gt;
+&lt;img src="/iiif/3/sample-pyramid.tif/full/!800,800/0/default.jpg"&gt;</pre>
+    <p class="muted">
+      On the very first visit the worker is still installing, so the first images may come from the server.
+      Images added after <code>IIIFWasm.ready</code> resolves (as on this page) always go through it.
+    </p>
+  </main>
+
+  <script>
+    Examples.header();
+
+    const REQUESTS = [
+      ['full/!400,400/0/default.jpg', 'full image, best fit 400×400'],
+      ['square/300,/0/default.jpg', 'square region'],
+      ['pct:40,30,30,40/!400,400/0/default.jpg', 'percentage region'],
+      ['full/!400,400/90/default.jpg', 'rotate 90°'],
+      ['full/!400,400/!0/default.jpg', 'mirror'],
+      ['full/!360,360/22.5/default.png', 'arbitrary rotation (PNG keeps transparency)'],
+      ['full/!400,400/0/gray.jpg', 'gray quality'],
+      ['full/!400,400/0/bitonal.png', 'bitonal quality'],
+      ['full/!400,400/0/default.webp', 'WebP output'],
+      ['full/pct:5/0/default.jpg', 'pct size (5%)'],
+      ['full/^!600,600/0/default.jpg', 'upscaling allowed (^)'],
+    ];
+
+    const sel = document.getElementById('id');
+    for (const id of Examples.ids) sel.append(new Option(id, id));
+    const grid = document.getElementById('grid');
+    const statusEl = document.getElementById('status');
+    const url = (id, p) => `${Examples.imageBase}${id}/${p}`;
+
+    function card(id, params, label) {
+      const fig = document.createElement('figure');
+      const src = url(id, params);
+      const t0 = performance.now();
+      fig.innerHTML =
+        `<div class="pair"><div><img alt="${label}" loading="lazy"><div class="tag" data-t>client</div></div>` +
+        `<div class="server"><img alt="${label} (server)" loading="lazy"><div class="tag" data-s>server</div></div></div>` +
+        `<figcaption>${label}<br><code>${params}</code></figcaption>`;
+      const [a, b] = fig.querySelectorAll('img');
+      a.onload = () => (fig.querySelector('[data-t]').textContent = `client · ${a.naturalWidth}×${a.naturalHeight} · ${Math.round(performance.now() - t0)} ms`);
+      a.onerror = () => (fig.querySelector('[data-t]').textContent = 'client · error');
+      a.src = src;
+      fig._server = () => {
+        if (b.src) return;
+        const t1 = performance.now();
+        b.onload = () => (fig.querySelector('[data-s]').textContent = `server · ${b.naturalWidth}×${b.naturalHeight} · ${Math.round(performance.now() - t1)} ms`);
+        b.onerror = () => (fig.querySelector('[data-s]').textContent = 'server · error');
+        b.src = IIIFWasm.serverUrl(src);
+      };
+      if (document.body.classList.contains('compare')) fig._server();
+      return fig;
+    }
+    function loadServer(fig) { fig._server && fig._server(); }
+
+    async function mosaic(id) {
+      const host = document.getElementById('mosaic');
+      host.innerHTML = '';
+      const info = await (await fetch(`${Examples.imageBase}${id}/info.json`)).json();
+      const tile = info.tiles?.[0]?.width || 512;
+      const factors = info.tiles?.[0]?.scaleFactors || [1];
+      // Pick a scale factor that gives a mosaic ~900px wide.
+      const sf = factors.find((f) => info.width / f <= 1600) || factors[factors.length - 1];
+      const scale = Math.min(1, 900 / (info.width / sf)); // display size only
+      const cols = Math.ceil(info.width / (tile * sf));
+      const rows = Math.ceil(info.height / (tile * sf));
+      host.style.gridTemplateColumns = `repeat(${cols}, auto)`;
+      document.getElementById('mosaic-note').textContent =
+        `${cols * rows} tile requests at scale factor ${sf} (${info.width}×${info.height} source, ${tile}px tiles), exactly as a deep-zoom viewer asks for them.`;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = c * tile * sf, y = r * tile * sf;
+          const w = Math.min(tile * sf, info.width - x), h = Math.min(tile * sf, info.height - y);
+          const img = new Image();
+          img.width = Math.round((w / sf) * scale);
+          img.height = Math.round((h / sf) * scale);
+          img.alt = `tile ${c},${r}`;
+          img.src = url(id, `${x},${y},${w},${h}/${Math.ceil(w / sf)},/0/default.jpg`);
+          host.append(img);
+        }
+      }
+    }
+
+    function render() {
+      const id = sel.value;
+      grid.innerHTML = '';
+      for (const [p, label] of REQUESTS) grid.append(card(id, p, label));
+      mosaic(id).catch((e) => (document.getElementById('mosaic-note').textContent = `info.json failed: ${e}`));
+      document.getElementById('custom-out').innerHTML = '';
+    }
+
+    document.getElementById('compare').onchange = (e) => {
+      document.body.classList.toggle('compare', e.target.checked);
+      if (e.target.checked) grid.querySelectorAll('figure').forEach(loadServer);
+      document.getElementById('custom-out').querySelectorAll('figure').forEach(loadServer);
+    };
+    document.getElementById('gaps').onchange = (e) => document.getElementById('mosaic').classList.toggle('gaps', e.target.checked);
+    document.getElementById('go').onclick = () => {
+      const p = document.getElementById('custom').value.trim().replace(/^\//, '');
+      document.getElementById('custom-out').prepend(card(sel.value, p, 'custom'));
+    };
+    sel.onchange = render;
+
+    // Wait until the worker controls the page so that the very first <img>
+    // requests are already rendered client-side.
+    Examples.whenReady(statusEl).then(render);
+  </script>
+</body>
+</html>

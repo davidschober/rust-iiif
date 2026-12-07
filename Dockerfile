@@ -11,9 +11,13 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
+# Toolchain for the client-side (WebAssembly) renderer
+RUN rustup target add wasm32-unknown-unknown \
+    && cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
 # Copy source and build
 COPY . .
-RUN cargo build --release
+RUN cargo build --release && ./scripts/build-wasm.sh
 
 # Runtime stage
 FROM debian:bookworm-slim
@@ -30,6 +34,8 @@ WORKDIR /app
 
 # Copy binary from builder
 COPY --from=builder /app/target/release/rust-iiif /app/rust-iiif
+# Service Worker, WASM bundle and example pages (served at /iiif-wasm/)
+COPY --from=builder /app/web /app/web
 
 # Expose port (ensure this matches your config.toml)
 EXPOSE 8080

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clover · client-side IIIF</title>
+  <link rel="stylesheet" href="common.css">
+  <!-- 1. Drop-in: registers the Service Worker that renders IIIF tiles in WebAssembly. -->
+  <script src="../register.js" data-badge></script>
+  <script src="common.js"></script>
+  <!-- Clover's web-component build (bundles Preact, so no React setup needed). -->
+  <script src="https://cdn.jsdelivr.net/npm/@samvera/clover-iiif@3.17.0/dist/web-components/index.umd.js"></script>
+  <style>
+    #clover { display: block; padding: 0 16px; }
+    clover-viewer { display: block; min-height: 600px; }
+  </style>
+</head>
+<body>
+  <main class="full">
+    <div id="toolbar"></div>
+    <div id="clover"></div>
+  </main>
+  <script>
+    Examples.header();
+    const status = Examples.idPicker(document.getElementById('toolbar'));
+
+    // 2. Create <clover-viewer> once the worker controls the page.
+    Examples.whenReady(status).then(async () => {
+      if (!(await Examples.checkManifest(status))) return;
+      const viewer = document.createElement('clover-viewer');
+      // The web component JSON.parses `options`; it must be present.
+      viewer.setAttribute('options', JSON.stringify({ informationPanel: { open: false } }));
+      viewer.setAttribute('iiif-content', Examples.manifestUrl);
+      document.getElementById('clover').append(viewer);
+    });
+  </script>
+</body>
+</html>
