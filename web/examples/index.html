@@ -33,6 +33,7 @@
       <a href="mirador.html"><strong>Mirador 4</strong><span>Deep zoom through OpenSeadragon, multi-canvas manifest.</span></a>
       <a href="clover.html"><strong>Clover IIIF</strong><span>The <code>&lt;clover-viewer&gt;</code> web component.</span></a>
       <a href="uv.html"><strong>Universal Viewer 4</strong><span>UV's OpenSeadragon-based image view.</span></a>
+      <a href="static.html"><strong>No IIIF server</strong><span>info.json and tiles generated entirely in the browser from a static file host.</span></a>
     </div>
 
     <h2>What runs where</h2>
@@ -51,10 +52,10 @@
   IIIFWasm.ready.then(() =&gt; startYourViewer());
 &lt;/script&gt;</pre>
     <p class="muted">
-      Service Workers must be served from the page's own origin, so for viewers hosted elsewhere, copy
-      <code>web/sw.js</code>, <code>web/register.js</code> and <code>web/pkg/</code> to that site and point the worker at
-      your image server with <code>data-service="https://iiif.example.org/iiif/3/|https://iiif.example.org/source/"</code>.
-      The server sends CORS headers for this.
+      The worker works in front of any IIIF image server: it finds each image's raw source from a configured
+      template (<code>data-template</code>) or a <code>seeAlso</code> link in <code>info.json</code> (which this server
+      adds), and otherwise leaves the request to the server. Service Workers must be same-origin with the page,
+      so other websites host a two-line shim and set <code>data-sw</code>; see the README.
     </p>
 
     <h2>Using other images</h2>

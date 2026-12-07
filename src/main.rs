@@ -159,7 +159,15 @@ async fn get_info_logic(state: Arc<AppState>, identifier: String) -> Response {
     match image_size(&state, &identifier).await {
         Ok((w, h)) => {
             let id_url = format!("{}{}", state.config.iiif.base_url, identifier);
-            Json(ImageInfo::new(id_url, w, h)).into_response()
+            let mut info = ImageInfo::new(id_url, w, h);
+            // Advertise the raw master so client-side renderers can find it.
+            if state.config.wasm.serve_source && !identifier.contains(":page:") {
+                if let Some(mime) = iiif_core::info::source_mime(&identifier) {
+                    let base = manifest::public_base(&state.config.iiif.base_url);
+                    info = info.with_source(format!("{base}source/{identifier}"), mime);
+                }
+            }
+            Json(info).into_response()
         }
         Err(r) => r,
     }
