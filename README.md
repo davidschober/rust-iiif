@@ -137,14 +137,19 @@ Every page accepts `?ids=a.tif,b.jpg` to show other identifiers.
 For each image service the worker looks for the raw file, in this order:
 
 1. **Template**: a configured mapping from an image-service prefix to a source URL, e.g. `https://iiif.example.org/iiif/3/` maps to `https://bucket.s3.amazonaws.com/{id}`.
-2. **Discovery**: a `seeAlso` link in the service's `info.json` with an image `format` (masters such as `image/tiff` or `image/jp2` are preferred). This server adds one automatically when `serve_source` is on:
+2. **Discovery**: a source image service in the service's `info.json` ([docs/source-service.md](docs/source-service.md)). This server adds one automatically when `serve_source` is on:
    ```json
-   "seeAlso": [{ "id": "https://iiif.example.org/source/x.tif", "type": "Dataset", "format": "image/tiff" }]
+   "service": [{
+     "id": "https://iiif.example.org/source/x.tif",
+     "type": "ImageSource1",
+     "profile": "https://github.com/davidschober/rust-iiif/blob/main/docs/source-service.md",
+     "format": "image/tiff", "width": 6000, "height": 4000
+   }]
    ```
-   Any IIIF server can opt in the same way. Without such a link the publisher hasn't offered the master, and the worker leaves that service alone.
+   Any IIIF server can opt in the same way. Without it, the publisher hasn't offered the master, and the worker leaves that service alone. A discovered file whose pixel size doesn't match `info.json` is not used. (Client 0.1.x used a `seeAlso` link instead; 0.2.0 no longer reads it.)
 3. **Nothing found**: requests go to the IIIF server unchanged.
 
-**Static level 0 hosts.** If a service is level 0 or untiled (e.g. a GitHub Pages site that publishes only previews plus a `seeAlso` TIFF), the worker upgrades the `info.json` it hands to pages it controls: it adds a tile grid and level 2 features, so viewers deep-zoom through the worker. It only does this after the source opens, so a viewer is never promised tiles that would 404. The published file is untouched. Disable with `upgradeInfo=0` on the worker URL.
+**Static level 0 hosts.** If a service is level 0 or untiled (e.g. a GitHub Pages site that publishes only previews plus a source TIFF), the worker upgrades the `info.json` it hands to pages it controls: it adds a tile grid and level 2 features, so viewers deep-zoom through the worker. It only does this after the source opens, so a viewer is never promised tiles that would 404. The published file is untouched. Disable with `upgradeInfo=0` on the worker URL.
 
 A **static** template (`data-static`) declares that nothing serves IIIF behind the prefix. The worker then also synthesises `info.json`, and there is no server to fall back to. The source host needs `Range` support and CORS (`Access-Control-Allow-Origin`, `Access-Control-Allow-Headers: Range`, `Access-Control-Expose-Headers: Content-Range, Content-Length`).
 
@@ -176,7 +181,7 @@ importScripts(self.IIIF_WASM_BASE + 'sw.js');
 | `data-static="<prefix>\|<source template>"` | same, with no IIIF server behind the prefix |
 | `data-service="<prefix>\|<source prefix>"` | shorthand for `data-template="<prefix>\|<source prefix>{id}"` |
 | `data-sw="/iiif-sw.js"` | same-origin worker (shim) URL when the script comes from another origin |
-| `data-no-discover` | don't look for `seeAlso` in `info.json` |
+| `data-no-discover` | don't look for a source image service in `info.json` |
 | `data-max-pixels`, `data-scope`, `data-debug`, `data-badge` | pixel budget, worker scope, logging, live status panel |
 
 Templates are sent to the worker at runtime (and persisted), so pages with different templates share one worker without re-installing it. `window.IIIFWasm` exposes `ready`, `configure(templates)`, `stats()` (including how each service resolved, and recent fallbacks with reasons), `setEnabled(bool)`, `clearCache()`, `onTile(fn)` and `serverUrl(url)`.
@@ -194,7 +199,7 @@ serve_source = true   # expose raw masters at /source/{id}; set false to keep ma
 web_dir = "./web"
 ```
 
-With `serve_source = false` the server neither exposes `/source/` nor advertises `seeAlso`, so the worker leaves its images to server rendering.
+With `serve_source = false` the server neither exposes `/source/` nor advertises it in `info.json`, so the worker leaves its images to server rendering.
 
 A native harness runs the same renderer without a browser, including a simulated Range mode:
 

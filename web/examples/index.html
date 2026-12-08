@@ -53,8 +53,8 @@
 &lt;/script&gt;</pre>
     <p class="muted">
       The worker works in front of any IIIF image server: it finds each image's raw source from a configured
-      template (<code>data-template</code>) or a <code>seeAlso</code> link in <code>info.json</code> (which this server
-      adds), and otherwise leaves the request to the server. Service Workers must be same-origin with the page,
+      template (<code>data-template</code>) or a source image service in <code>info.json</code> (which this
+      server adds), and otherwise leaves the request to the server. Service Workers must be same-origin with the page,
       so other websites host a two-line shim and set <code>data-sw</code>; see the README.
     </p>
 
