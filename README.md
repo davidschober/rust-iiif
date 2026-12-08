@@ -183,7 +183,7 @@ Templates are sent to the worker at runtime (and persisted), so pages with diffe
 
 ### Releases for other sites
 
-Sites that embed the client (e.g. [absolutezero](https://github.com/davidschober/absolutezero) with `tiles: browser`) pin a released tarball rather than building Rust. Pushing a tag `client-vX.Y.Z` runs `.github/workflows/client-release.yml`, which builds the client and publishes `iiif-wasm-client-X.Y.Z.tar.gz` (`iiif-wasm/` with `sw.js`, `register.js`, `pkg/`, `VERSION`) and its SHA-256 as a GitHub Release. Locally: `scripts/package-client.sh X.Y.Z` writes the same tarball to `dist/`.
+Sites that embed the client (e.g. [absolutezero](https://github.com/davidschober/absolutezero) with `tiles: browser`) pin a released tarball rather than building Rust. Pushing a tag `client-vX.Y.Z` runs `.github/workflows/client-release.yml`, which builds the client and publishes `iiif-wasm-client-X.Y.Z.tar.gz` (`iiif-wasm/` with `sw.js`, `register.js`, `pkg/`, `VERSION`) and its SHA-256 as a GitHub Release. Locally: `scripts/package-client.sh X.Y.Z` writes the same tarball to `dist/`. See [docs/client-releases.md](docs/client-releases.md) for the sites that use it, where they pin it, and how to ship a new version.
 
 ### Server configuration
 
