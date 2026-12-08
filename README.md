@@ -146,7 +146,7 @@ For each image service the worker looks for the raw file, in this order:
      "format": "image/tiff", "width": 6000, "height": 4000
    }]
    ```
-   Any IIIF server can opt in the same way. For data published for client 0.1.x, a `seeAlso` link with an image `format` (`"type": "Dataset"`) is still accepted; this server and absolutezero publish both for now. Without either, the publisher hasn't offered the master, and the worker leaves that service alone. A discovered file whose pixel size doesn't match `info.json` is not used.
+   Any IIIF server can opt in the same way. Without it, the publisher hasn't offered the master, and the worker leaves that service alone. A discovered file whose pixel size doesn't match `info.json` is not used. (Client 0.1.x used a `seeAlso` link instead; 0.2.0 no longer reads it.)
 3. **Nothing found**: requests go to the IIIF server unchanged.
 
 **Static level 0 hosts.** If a service is level 0 or untiled (e.g. a GitHub Pages site that publishes only previews plus a source TIFF), the worker upgrades the `info.json` it hands to pages it controls: it adds a tile grid and level 2 features, so viewers deep-zoom through the worker. It only does this after the source opens, so a viewer is never promised tiles that would 404. The published file is untouched. Disable with `upgradeInfo=0` on the worker URL.
@@ -181,7 +181,7 @@ importScripts(self.IIIF_WASM_BASE + 'sw.js');
 | `data-static="<prefix>\|<source template>"` | same, with no IIIF server behind the prefix |
 | `data-service="<prefix>\|<source prefix>"` | shorthand for `data-template="<prefix>\|<source prefix>{id}"` |
 | `data-sw="/iiif-sw.js"` | same-origin worker (shim) URL when the script comes from another origin |
-| `data-no-discover` | don't look for a source (service or `seeAlso`) in `info.json` |
+| `data-no-discover` | don't look for a source image service in `info.json` |
 | `data-max-pixels`, `data-scope`, `data-debug`, `data-badge` | pixel budget, worker scope, logging, live status panel |
 
 Templates are sent to the worker at runtime (and persisted), so pages with different templates share one worker without re-installing it. `window.IIIFWasm` exposes `ready`, `configure(templates)`, `stats()` (including how each service resolved, and recent fallbacks with reasons), `setEnabled(bool)`, `clearCache()`, `onTile(fn)` and `serverUrl(url)`.
