@@ -2,6 +2,7 @@
 name = "rust-iiif"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 # Shared IIIF logic, released with the browser client: https://github.com/davidschober/iiif-sw

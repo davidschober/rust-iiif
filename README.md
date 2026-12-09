@@ -177,3 +177,7 @@ docker compose up -d
 - **Resolution**: Custom resolver for local and remote (S3/HTTP) sources.
 - **Shared IIIF logic**: `iiif-core` from [iiif-sw](https://github.com/davidschober/iiif-sw) (URL parsing, region/size planning, info.json), used by this server and the browser client.
 - **Browser client**: [iiif-sw](https://github.com/davidschober/iiif-sw), installed into `web/` by `scripts/fetch-client.sh`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
