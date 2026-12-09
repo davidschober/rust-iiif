@@ -11,8 +11,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CLIENT_VERSION=0.2.1
-CLIENT_SHA256=8b6b354662334a664e1463b40cbfba3eb983bd7e485cc870468652b19ff89ec5
+CLIENT_VERSION=0.2.2
+CLIENT_SHA256=c3764c54454ec385a256e5749b7e3cb29dcbab1c0bb4600f23f6bf4c740693f5
 CLIENT_URL="https://github.com/davidschober/iiif-sw/releases/download/v$CLIENT_VERSION/iiif-sw-$CLIENT_VERSION.tar.gz"
 
 LOCAL=${1:-}
