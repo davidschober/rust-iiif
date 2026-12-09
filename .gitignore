@@ -1,8 +1,11 @@
 /target
 /cache
 /images
-# Built by scripts/build-wasm.sh
+# Installed by scripts/fetch-client.sh (from the iiif-sw release)
 /web/pkg
+/web/sw.js
+/web/register.js
+/web/VERSION
 *.jpg
 *.pdf
 *.v

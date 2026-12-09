@@ -18,10 +18,10 @@ graph TD
     Axum --> Processor["Image Processor (processor/mod.rs)"]
     Processor --> Libvips["libvips (via libvips-rs)"]
     Processor --> PDF["PDF Loader (processor/pdf.rs)"]
-    Axum --> Core["iiif-core (crates/iiif-core)"]
+    Axum --> Core["iiif-core (iiif-sw repo, git tag)"]
     Axum --> Source["/source/{id} raw bytes + Range"]
-    SW["Service Worker (web/sw.js)"] --> Source
-    SW --> Wasm["iiif-wasm (crates/iiif-wasm)"]
+    SW["Service Worker (iiif-sw release in web/)"] --> Source
+    SW --> Wasm["iiif-wasm (iiif-sw)"]
     Wasm --> Core
     Client -.-> SW
 ```
@@ -35,13 +35,12 @@ graph TD
 
 ### IIIF Logic
 - **Purpose:** Parses IIIF Image API URLs, resolves region/size into a concrete pixel plan, builds info.json. Shared by server and WASM client.
-- **Location:** `crates/iiif-core/`
+- **Location:** [iiif-sw](https://github.com/davidschober/iiif-sw) `crates/iiif-core/`, a git dependency pinned by tag in `Cargo.toml`
 - **Dependencies:** `serde`
 
 ### Client-side renderer
 - **Purpose:** Renders IIIF tiles in the browser from raw source bytes (TIFF via Range requests, JPEG/PNG/WebP/GIF/BMP, JPEG 2000), falling back to the server per request.
-- **Location:** `crates/iiif-wasm/` (Rust → WebAssembly), `web/sw.js` (Service Worker), `web/register.js` (drop-in), `web/examples/`
-- **Dependencies:** `image`, `tiff`, `hayro-jpeg2000`, `wasm-bindgen`
+- **Location:** its own repo, [iiif-sw](https://github.com/davidschober/iiif-sw). This server installs a pinned release into `web/` (`scripts/fetch-client.sh`) and serves it, with `web/examples/`, at `/iiif-wasm/`.
 
 ### Manifests
 - **Purpose:** Minimal IIIF Presentation 3 manifests for viewers.

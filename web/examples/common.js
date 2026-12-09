@@ -22,7 +22,6 @@
     ['mirador.html', 'Mirador'],
     ['clover.html', 'Clover'],
     ['uv.html', 'Universal Viewer'],
-    ['static.html', 'No IIIF server'],
   ];
 
   function header() {
