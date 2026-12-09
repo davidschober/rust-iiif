@@ -835,8 +835,8 @@ dependencies = [
 
 [[package]]
 name = "iiif-core"
-version = "0.2.1"
-source = "git+https://github.com/davidschober/iiif-sw?tag=v0.2.1#6612b2742e292f13c52dcf56c9becaa11d6f935f"
+version = "0.2.3"
+source = "git+https://github.com/davidschober/iiif-sw?tag=v0.2.3#8333230a6860783efda0053e08b6d6ad0abf3fb5"
 dependencies = [
  "serde",
 ]

@@ -91,7 +91,7 @@ offloads it to the client for any viewer (Clover, UV, etc.) by adding a script t
 What this server does for it:
 
 - **Advertises its masters.** With `serve_source = true`, `info.json` lists the raw file as a source image
-  service ([docs/source-service.md](docs/source-service.md)), and `/source/{id}` serves it with HTTP Range support.
+  service ([spec](https://github.com/davidschober/iiif-sw/blob/main/docs/source-service.md)), and `/source/{id}` serves it with HTTP Range support.
 - **Serves the client and examples** at `/iiif-wasm/`, with `Service-Worker-Allowed: /`, so the worker can
   control pages at any path. The client files come from a pinned, sha256-verified iiif-sw release:
 

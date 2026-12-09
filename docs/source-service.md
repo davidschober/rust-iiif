@@ -1,11 +1,11 @@
 # Source image service (`ImageSource1`)
 
 This spec now lives in **[iiif-sw](https://github.com/davidschober/iiif-sw/blob/main/docs/source-service.md)**,
-together with the browser client that reads it.
+together with the browser client that reads it. Its profile URI is now
+`https://github.com/davidschober/iiif-sw/blob/main/docs/source-service.md`.
 
-This page stays at this address on purpose. Its URL,
-`https://github.com/davidschober/rust-iiif/blob/main/docs/source-service.md`, is the service's
-`profile` URI, the identifier that clients match on. It is kept unchanged so existing `info.json`
-files and clients keep working. Don't move or rename this file.
+This page's URL, `https://github.com/davidschober/rust-iiif/blob/main/docs/source-service.md`,
+was the profile URI until client 0.2.2. The client still accepts it, so data published with it
+keeps working. Keep this file at this path.
 
-This server emits the service when `[wasm] serve_source = true`; see the README.
+This server emits the service (with the new URI) when `[wasm] serve_source = true`; see the README.

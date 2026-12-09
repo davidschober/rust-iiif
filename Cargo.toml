@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 # Shared IIIF logic, released with the browser client: https://github.com/davidschober/iiif-sw
-iiif-core = { git = "https://github.com/davidschober/iiif-sw", tag = "v0.2.1" }
+iiif-core = { git = "https://github.com/davidschober/iiif-sw", tag = "v0.2.3" }
 axum = "0.8.8"
 config = "0.15.19"
 libvips-rs = "8.18.0"
