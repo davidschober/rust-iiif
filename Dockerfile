@@ -11,13 +11,10 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-# Toolchain for the client-side (WebAssembly) renderer
-RUN rustup target add wasm32-unknown-unknown \
-    && cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
 # Copy source and build
 COPY . .
-RUN cargo build --release && ./scripts/build-wasm.sh
+RUN cargo build --release && ./scripts/fetch-client.sh
 
 # Runtime stage
 FROM debian:bookworm-slim

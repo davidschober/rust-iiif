@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-iiif-core = { path = "crates/iiif-core" }
+# Shared IIIF logic, released with the browser client: https://github.com/davidschober/iiif-sw
+iiif-core = { git = "https://github.com/davidschober/iiif-sw", tag = "v0.2.1" }
 axum = "0.8.8"
 config = "0.15.19"
 libvips-rs = "8.18.0"
@@ -18,11 +19,3 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6.8", features = ["fs", "trace", "cors", "set-header"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
-
-[workspace]
-members = [".", "crates/iiif-core", "crates/iiif-wasm"]
-# The server needs libvips; build the wasm crate explicitly (see scripts/build-wasm.sh).
-default-members = ["."]
-
-[profile.release.package.iiif-wasm]
-opt-level = 3

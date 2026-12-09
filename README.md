@@ -79,41 +79,25 @@ Access specific pages of a PDF by appending `:page:N` to the identifier.
 
 ## Client-side rendering (WebAssembly)
 
-This idea was originally Justin Coyne's. He leveraged client-side processing in a viewer. This is an experiment to see if  it can be offloaded to the client for any viewer (clover, uv, etc) by adding a simple script in the head.  
+The browser client lives in its own repo, **[iiif-sw](https://github.com/davidschober/iiif-sw)**
+([demo](https://davidschober.github.io/iiif-sw/)). It is a Service Worker that renders IIIF Image API
+requests in the browser with a Rust → WebAssembly build of the same IIIF logic this server uses
+(`iiif-core`, which this server depends on from that repo by git tag). It works in front of any IIIF
+service that advertises its source files, and with no IIIF server at all.
 
-The image pipeline can also run in the browser. A Service Worker intercepts IIIF Image API requests made by `<img>` tags or any viewer, fetches the raw master and renders the tile with a Rust → WebAssembly build of the same IIIF code the server uses (`crates/iiif-core`).
+This idea was originally Justin Coyne's. He used client-side processing in a viewer; this experiment
+offloads it to the client for any viewer (Clover, UV, etc.) by adding a script to the page's head.
 
-The client is not tied to this server. It works in front of **any** IIIF Image API service, as long as it can find the raw source file (see [Where the source comes from](#where-the-source-comes-from)), and even with **no IIIF server at all**, reading byte ranges from a static bucket.
+What this server does for it:
 
-```
-[ <img> / Mirador / Clover / UV ]
-      │ GET /iiif/3/{id}/{region}/{size}/{rotation}/{quality}.{format}
-      ▼
-[ Service Worker  web/sw.js ] ── Cache API: rendered tiles + source blocks
-      │ GET {source URL}   (HTTP Range requests for TIFF, whole file otherwise)
-      ▼
-[ iiif_wasm  crates/iiif-wasm ] parse → plan → decode → region/size → rotate → quality → encode
-      │
-      ▼ synthesized 200 response (CORS headers), or fall back to the server
-```
-
-What runs in the browser:
-
-| Source | Client-side | Falls back to the server |
-| :--- | :--- | :--- |
-| Pyramidal/tiled TIFF | Reads only the IFDs and the tiles a request needs (Range requests), from the nearest pyramid level | planar config, unusual colour models |
-| JPEG / PNG / WebP / GIF / BMP | Whole file once, mip levels built on demand | images over the pixel budget (40 MP default) |
-| JPEG 2000 | Pure-Rust decode (`hayro-jpeg2000`) at the smallest wavelet resolution that satisfies the request | zoom levels whose decode would exceed the pixel budget |
-| PDF pages, `.pdf` output | none | always |
-
-Fallback is per request, so registering the worker never makes a page worse. Add `?iiif-wasm=off` to any image URL to force the server.
-
-### Build and try it
+- **Advertises its masters.** With `serve_source = true`, `info.json` lists the raw file as a source image
+  service ([docs/source-service.md](docs/source-service.md)), and `/source/{id}` serves it with HTTP Range support.
+- **Serves the client and examples** at `/iiif-wasm/`, with `Service-Worker-Allowed: /`, so the worker can
+  control pages at any path. The client files come from a pinned, sha256-verified iiif-sw release:
 
 ```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130   # must match crates/iiif-wasm/Cargo.toml
-./scripts/build-wasm.sh                            # -> web/pkg/
+./scripts/fetch-client.sh            # installs web/sw.js, web/register.js, web/pkg/
+./scripts/fetch-client.sh ~/iiif-sw/dist/iiif-sw-0.2.1-dev.tar.gz   # or a local client build
 
 # sample images (6000x4000 pyramidal TIFF, JP2, JPEG, PNG...)
 python3 -m venv .venv && .venv/bin/pip install numpy pillow tifffile imagecodecs
@@ -122,73 +106,15 @@ python3 -m venv .venv && .venv/bin/pip install numpy pillow tifffile imagecodecs
 ./run.sh   # then open http://localhost:8080/iiif-wasm/examples/
 ```
 
-Example pages (`web/examples/`), all using the Service Worker:
+Example pages (`web/examples/`), all against this server, all using the Service Worker:
 
 - `img.html`: plain `<img>` tags hitting the Image API directly (regions, sizes, rotation, qualities, formats, a tile mosaic, side-by-side server comparison)
 - `mirador.html`: Mirador 4
 - `clover.html`: Clover IIIF (`<clover-viewer>` web component)
 - `uv.html`: Universal Viewer 4
-- `static.html`: OpenSeadragon and `<img>` tags with **no IIIF server**. The worker answers `info.json` and tiles from a static file host (`?source=https://bucket.example/` to try your own)
 
-Every page accepts `?ids=a.tif,b.jpg` to show other identifiers.
-
-### Where the source comes from
-
-For each image service the worker looks for the raw file, in this order:
-
-1. **Template**: a configured mapping from an image-service prefix to a source URL, e.g. `https://iiif.example.org/iiif/3/` maps to `https://bucket.s3.amazonaws.com/{id}`.
-2. **Discovery**: a source image service in the service's `info.json` ([docs/source-service.md](docs/source-service.md)). This server adds one automatically when `serve_source` is on:
-   ```json
-   "service": [{
-     "id": "https://iiif.example.org/source/x.tif",
-     "type": "ImageSource1",
-     "profile": "https://github.com/davidschober/rust-iiif/blob/main/docs/source-service.md",
-     "format": "image/tiff", "width": 6000, "height": 4000
-   }]
-   ```
-   Any IIIF server can opt in the same way. Without it, the publisher hasn't offered the master, and the worker leaves that service alone. A discovered file whose pixel size doesn't match `info.json` is not used. (Client 0.1.x used a `seeAlso` link instead; 0.2.0 no longer reads it.)
-3. **Nothing found**: requests go to the IIIF server unchanged.
-
-**Static level 0 hosts.** If a service is level 0 or untiled (e.g. a GitHub Pages site that publishes only previews plus a source TIFF), the worker upgrades the `info.json` it hands to pages it controls: it adds a tile grid and level 2 features, so viewers deep-zoom through the worker. It only does this after the source opens, so a viewer is never promised tiles that would 404. The published file is untouched. Disable with `upgradeInfo=0` on the worker URL.
-
-A **static** template (`data-static`) declares that nothing serves IIIF behind the prefix. The worker then also synthesises `info.json`, and there is no server to fall back to. The source host needs `Range` support and CORS (`Access-Control-Allow-Origin`, `Access-Control-Allow-Headers: Range`, `Access-Control-Expose-Headers: Content-Range, Content-Length`).
-
-### Adding it to a page
-
-Same origin as this server (simplest):
-
-```html
-<script src="/iiif-wasm/register.js" data-badge></script>
-<script>IIIFWasm.ready.then(() => startYourViewer());</script>
-```
-
-From any other website (a Service Worker must be same-origin with the page, so the site hosts a two-line shim and loads everything else from the IIIF server or a CDN):
-
-```js
-// https://www.example.org/iiif-sw.js
-self.IIIF_WASM_BASE = 'https://iiif.example.org/iiif-wasm/';
-importScripts(self.IIIF_WASM_BASE + 'sw.js');
-```
-```html
-<script src="https://iiif.example.org/iiif-wasm/register.js" data-sw="/iiif-sw.js" data-badge></script>
-```
-
-`register.js` options:
-
-| Attribute | Meaning |
-| :--- | :--- |
-| `data-template="<prefix>\|<source template with {id}>"` | map image services to source files (space-separate several) |
-| `data-static="<prefix>\|<source template>"` | same, with no IIIF server behind the prefix |
-| `data-service="<prefix>\|<source prefix>"` | shorthand for `data-template="<prefix>\|<source prefix>{id}"` |
-| `data-sw="/iiif-sw.js"` | same-origin worker (shim) URL when the script comes from another origin |
-| `data-no-discover` | don't look for a source image service in `info.json` |
-| `data-max-pixels`, `data-scope`, `data-debug`, `data-badge` | pixel budget, worker scope, logging, live status panel |
-
-Templates are sent to the worker at runtime (and persisted), so pages with different templates share one worker without re-installing it. `window.IIIFWasm` exposes `ready`, `configure(templates)`, `stats()` (including how each service resolved, and recent fallbacks with reasons), `setEnabled(bool)`, `clearCache()`, `onTile(fn)` and `serverUrl(url)`.
-
-### Releases for other sites
-
-Sites that embed the client (e.g. [absolutezero](https://github.com/davidschober/absolutezero) with `tiles: browser`) pin a released tarball rather than building Rust. Pushing a tag `client-vX.Y.Z` runs `.github/workflows/client-release.yml`, which builds the client and publishes `iiif-wasm-client-X.Y.Z.tar.gz` (`iiif-wasm/` with `sw.js`, `register.js`, `pkg/`, `VERSION`) and its SHA-256 as a GitHub Release. Locally: `scripts/package-client.sh X.Y.Z` writes the same tarball to `dist/`. See [docs/client-releases.md](docs/client-releases.md) for the sites that use it, where they pin it, and how to ship a new version.
+Every page accepts `?ids=a.tif,b.jpg` to show other identifiers. To update the client, change the
+`CLIENT_*` pin in `scripts/fetch-client.sh` (the values are in the iiif-sw release notes).
 
 ### Server configuration
 
@@ -199,13 +125,8 @@ serve_source = true   # expose raw masters at /source/{id}; set false to keep ma
 web_dir = "./web"
 ```
 
-With `serve_source = false` the server neither exposes `/source/` nor advertises it in `info.json`, so the worker leaves its images to server rendering.
-
-A native harness runs the same renderer without a browser, including a simulated Range mode:
-
-```bash
-cargo run -p iiif-wasm --example render --release -- images/sample-pyramid.tif 0,0,1024,1024/512,/0/default.jpg out.jpg --ranged
-```
+With `serve_source = false` the server neither exposes `/source/` nor advertises it in `info.json`, so
+the worker leaves its images to server rendering.
 
 ## Running with Docker
 
@@ -254,5 +175,5 @@ docker compose up -d
 - **Image Processing**: [libvips-rs](https://github.com/chandanpasunoori/libvips-rust-bindings)
 - **Caching**: [Moka](https://github.com/moka-rs/moka) for L1, Local disk for L2.
 - **Resolution**: Custom resolver for local and remote (S3/HTTP) sources.
-- **Shared IIIF logic**: `crates/iiif-core` (URL parsing, region/size planning, info.json), used by the server and the WASM client.
-- **Client renderer**: `crates/iiif-wasm` (`image`, `tiff`, `hayro-jpeg2000`, `wasm-bindgen`), driven by `web/sw.js`.
+- **Shared IIIF logic**: `iiif-core` from [iiif-sw](https://github.com/davidschober/iiif-sw) (URL parsing, region/size planning, info.json), used by this server and the browser client.
+- **Browser client**: [iiif-sw](https://github.com/davidschober/iiif-sw), installed into `web/` by `scripts/fetch-client.sh`.
